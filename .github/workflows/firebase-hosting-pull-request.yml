@@ -76,6 +76,35 @@ jobs:
             echo "::notice::No hay secreto FIREBASE_SERVICE_ACCOUNT_FURGONCITO_EB920; se omite la preview."
           fi
 
+  # Job aparte porque firebase-tools pide Node 18+ y la app se construye
+  # con Node 16 (ver scripts/package.json). Java lo usa el emulador. No
+  # necesita credenciales: no toca el proyecto real.
+  reglas:
+    name: Reglas de Firestore
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Pruebas de firestore.rules
+        run: npm test
+
   preview:
     name: Preview de Hosting
     needs: build

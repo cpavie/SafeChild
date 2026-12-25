@@ -159,13 +159,16 @@ async function main() {
   // que un cambio en la regla no rompa ese flujo en silencio.
   //
   // Ojo con el orden: este caso deja al1 en 2 y el siguiente lo devuelve
-  // a 1, que es lo que hace que el caso denegado de mas abajo (apoderado
+  // a 1 (y el de despues a 0), que es lo que hace que el caso denegado de mas abajo (apoderado
   // escribiendo un 2) sea un cambio real y no un no-op que pasa solo.
   await prueba("conductor marca a un alumno suyo como que no abordo", () =>
     assertSucceeds(escribir(como("condA"), "alumno", "al1", { alu_estado: 2 }))
   );
   await prueba("conductor marca alu_estado de un alumno suyo", () =>
     assertSucceeds(escribir(como("condA"), "alumno", "al1", { alu_estado: 1 }))
+  );
+  await prueba("conductor baja a un alumno suyo (alu_estado 0)", () =>
+    assertSucceeds(escribir(como("condA"), "alumno", "al1", { alu_estado: 0 }))
   );
   await prueba("conductor actualiza las coordenadas de su furgon", () =>
     assertSucceeds(escribir(como("condA"), "furgon", "F1", { fur_coordenadas: [1, 2] }))
