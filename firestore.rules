@@ -48,13 +48,24 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/conductor/$(request.auth.uid));
     }
 
+    // Las listas del esquema a veces estan guardadas como array y otras
+    // como mapa {0: 'x'} (la app lee ambas con Object.values()). Sobre un
+    // mapa, `in` mira las claves y hasAny() no existe, asi que hay que
+    // pasarlo a lista antes. Cualquier otro tipo cuenta como lista vacia.
+    // Se quita '' porque es el default de los backlinks ausentes: una
+    // lista con '' calzaria con todo documento que no tenga el campo.
+    function comoLista(valor) {
+      return (valor is list ? valor : (valor is map ? valor.values() : []))
+        .removeAll(['']);
+    }
+
     // data.get(campo, default) en vez de data.campo: acceder a un campo
     // ausente es un error de evaluacion, y un error deniega la peticion
     // entera aunque otra rama del OR si autorizara. Con default el que
     // le falte el backlink simplemente no calza con nada (falla cerrado).
     function idAlumnosDelApoderado() {
-      return get(/databases/$(database)/documents/apoderado/$(request.auth.uid))
-        .data.get('id_alumnos', []);
+      return comoLista(get(/databases/$(database)/documents/apoderado/$(request.auth.uid))
+        .data.get('id_alumnos', []));
     }
 
     function furgonDelConductor() {
@@ -67,7 +78,7 @@ service cloud.firestore {
     function alumnosDelFurgon(furgonId) {
       return furgonId != '' &&
         exists(/databases/$(database)/documents/furgon/$(furgonId))
-          ? get(/databases/$(database)/documents/furgon/$(furgonId)).data.get('alumnos', [])
+          ? comoLista(get(/databases/$(database)/documents/furgon/$(furgonId)).data.get('alumnos', []))
           : [];
     }
 
