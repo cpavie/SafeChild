@@ -41,6 +41,8 @@ const DATOS = {
   conductor: {
     condA: { id_persona: "pCondA", id_furgon: "F1", id_licencia: "lic1", con_estado: 0, con_telefono: 3 },
     condB: { id_persona: "pCondB", id_furgon: "F2", id_licencia: "lic2", con_estado: 0, con_telefono: 4 },
+    // Todavia sin furgon asignado.
+    condSin: { id_persona: "pCondSin", id_licencia: "lic3", con_estado: 0, con_telefono: 5 },
   },
   alumno: {
     al1: { id_persona: "pAl1", id_furgon: "F1", alu_estado: 0, alu_comentario: "" },
@@ -50,6 +52,7 @@ const DATOS = {
   auxiliar: {
     aux1: { id_persona: "pAux1", aux_estado: 0, id_furgon: "F1" },
     aux2: { id_persona: "pAux2", aux_estado: 0, id_furgon: "F2" },
+    auxSin: { id_persona: "pAuxSin", aux_estado: 0 },
   },
   licencia: {
     lic1: { lic_foto: "a.jpg", id_furgon: "F1" },
@@ -60,6 +63,7 @@ const DATOS = {
     pApoB: { p_nombres: "Apo", p_apellidos: "B", p_direccion: "x", p_comuna: "y", p_tipo: "apoderado" },
     pCondA: { p_nombres: "Cond", p_apellidos: "A", p_direccion: "x", p_comuna: "y", p_tipo: "conductor", id_furgon: "F1" },
     pCondB: { p_nombres: "Cond", p_apellidos: "B", p_direccion: "x", p_comuna: "y", p_tipo: "conductor", id_furgon: "F2" },
+    pCondSin: { p_nombres: "Cond", p_apellidos: "Sin", p_direccion: "x", p_comuna: "y", p_tipo: "conductor" },
     pAl1: { p_nombres: "Alu", p_apellidos: "Uno", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F1", id_alumno: "al1" },
     pAl2: { p_nombres: "Alu", p_apellidos: "Dos", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F1", id_alumno: "al2" },
     pAl3: { p_nombres: "Alu", p_apellidos: "Tres", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F2", id_alumno: "al3" },
@@ -67,6 +71,31 @@ const DATOS = {
     pAux2: { p_nombres: "Aux", p_apellidos: "Dos", p_direccion: "x", p_comuna: "y", p_tipo: "auxiliar", id_furgon: "F2" },
   },
 };
+
+// Las listas del esquema a veces estan guardadas como array y otras como
+// mapa {0: 'x'}; la app lee ambas con Object.values(). Todo el escenario
+// se repite con cada combinacion para que las reglas acepten las mismas
+// formas que la app, y con los mismos limites entre familias y furgones.
+const comoMapa = (lista) => Object.fromEntries(lista.map((v, i) => [String(i), v]));
+const igual = (lista) => lista;
+const FORMAS = [
+  { nombre: "listas como array", furgon: igual, apoderado: igual },
+  { nombre: "listas como mapa", furgon: comoMapa, apoderado: comoMapa },
+  { nombre: "solo furgon.alumnos como mapa", furgon: comoMapa, apoderado: igual },
+  { nombre: "solo apoderado.id_alumnos como mapa", furgon: igual, apoderado: comoMapa },
+];
+
+function datosCon(forma) {
+  const datos = structuredClone(DATOS);
+  for (const furgon of Object.values(datos.furgon)) {
+    furgon.alumnos = forma.furgon(furgon.alumnos);
+    furgon.auxiliares = forma.furgon(furgon.auxiliares);
+  }
+  for (const apoderado of Object.values(datos.apoderado)) {
+    apoderado.id_alumnos = forma.apoderado(apoderado.id_alumnos);
+  }
+  return datos;
+}
 
 let entorno;
 let fallos = 0;
@@ -90,21 +119,21 @@ const anonimo = () => entorno.unauthenticatedContext().firestore();
 const leer = (db, col, id) => getDoc(doc(db, col, id));
 const escribir = (db, col, id, campos) => updateDoc(doc(db, col, id), campos);
 
-async function main() {
-  entorno = await initializeTestEnvironment({
-    projectId: "safechild-rules-test",
-    firestore: { rules: fs.readFileSync(RULES, "utf8") },
-  });
-
+async function sembrar(datos) {
   await entorno.clearFirestore();
   await entorno.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    for (const [coleccion, docs] of Object.entries(DATOS)) {
+    for (const [coleccion, docs] of Object.entries(datos)) {
       for (const [id, datos] of Object.entries(docs)) {
         await setDoc(doc(db, coleccion, id), datos);
       }
     }
   });
+}
+
+async function escenario(forma) {
+  console.log(`\n=== ${forma.nombre} ===`);
+  await sembrar(datosCon(forma));
 
   console.log("\nPERMITIDO (lo que la app necesita para funcionar)\n");
 
@@ -234,6 +263,20 @@ async function main() {
   await prueba("conductor NO edita la direccion de un alumno", () =>
     assertFails(escribir(como("condA"), "persona", "pAl1", { p_direccion: "n" }))
   );
+  // Ni pApoA ni un auxiliar sin sembrar tienen id_furgon: la ausencia en
+  // ambos lados no debe contar como coincidencia.
+  await prueba("conductor sin furgon lee su propia persona", () =>
+    assertSucceeds(leer(como("condSin"), "persona", "pCondSin"))
+  );
+  await prueba("conductor sin furgon NO lee la persona de un apoderado", () =>
+    assertFails(leer(como("condSin"), "persona", "pApoA"))
+  );
+  await prueba("conductor sin furgon NO lee un auxiliar sin furgon", () =>
+    assertFails(leer(como("condSin"), "auxiliar", "auxSin"))
+  );
+  await prueba("conductor sin furgon NO edita un auxiliar sin furgon", () =>
+    assertFails(escribir(como("condSin"), "auxiliar", "auxSin", { aux_estado: 1 }))
+  );
   await prueba("nadie crea documentos desde el cliente", () =>
     assertFails(setDoc(doc(como("condA"), "alumno", "nuevo"), { id_persona: "x" }))
   );
@@ -243,6 +286,64 @@ async function main() {
   await prueba("sin sesion no se lee el furgon (posicion en vivo)", () =>
     assertFails(leer(anonimo(), "furgon", "F1"))
   );
+}
+
+// Listas vacias o mal formadas: no autorizan nada, pero tampoco rompen el
+// acceso a lo propio.
+async function listasSinAlumnos() {
+  console.log("\n=== listas vacias o mal formadas ===\n");
+
+  const casos = [
+    ["ausente", undefined],
+    ["null", null],
+    ["un texto", "al1"],
+    ["array vacio", []],
+    ["mapa vacio", {}],
+    ["array con texto vacio", [""]],
+    ["mapa con texto vacio", { 0: "" }],
+  ];
+  for (const [nombre, valor] of casos) {
+    const datos = structuredClone(DATOS);
+    for (const [doc, campo] of [[datos.apoderado.apoA, "id_alumnos"], [datos.furgon.F1, "alumnos"]]) {
+      delete doc[campo];
+      if (valor !== undefined) {
+        doc[campo] = valor;
+      }
+    }
+    await sembrar(datos);
+
+    await prueba(`${nombre}: el apoderado sigue leyendo su propia persona`, () =>
+      assertSucceeds(leer(como("apoA"), "persona", "pApoA"))
+    );
+    await prueba(`${nombre}: el conductor sigue leyendo su furgon`, () =>
+      assertSucceeds(leer(como("condA"), "furgon", "F1"))
+    );
+    await prueba(`${nombre}: el apoderado NO lee un alumno`, () =>
+      assertFails(leer(como("apoA"), "alumno", "al1"))
+    );
+    await prueba(`${nombre}: el apoderado NO lee el furgon`, () =>
+      assertFails(leer(como("apoA"), "furgon", "F1"))
+    );
+    // pApoB no tiene id_alumno: un "" en la lista no debe calzar con eso.
+    await prueba(`${nombre}: el apoderado NO lee a otro apoderado`, () =>
+      assertFails(leer(como("apoA"), "persona", "pApoB"))
+    );
+    await prueba(`${nombre}: el conductor NO lee un alumno`, () =>
+      assertFails(leer(como("condA"), "alumno", "al1"))
+    );
+  }
+}
+
+async function main() {
+  entorno = await initializeTestEnvironment({
+    projectId: "safechild-rules-test",
+    firestore: { rules: fs.readFileSync(RULES, "utf8") },
+  });
+
+  for (const forma of FORMAS) {
+    await escenario(forma);
+  }
+  await listasSinAlumnos();
 
   await entorno.cleanup();
 

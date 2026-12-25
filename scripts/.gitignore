@@ -5,3 +5,5 @@ node_modules/
 firestore.rules
 firebase-debug.log
 firestore-debug.log
+# Clave de cuenta de servicio para el backfill: nunca al repositorio.
+clave*.json

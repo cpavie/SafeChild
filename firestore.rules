@@ -48,13 +48,24 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/conductor/$(request.auth.uid));
     }
 
+    // Las listas del esquema a veces estan guardadas como array y otras
+    // como mapa {0: 'x'} (la app lee ambas con Object.values()). Sobre un
+    // mapa, `in` mira las claves y hasAny() no existe, asi que hay que
+    // pasarlo a lista antes. Cualquier otro tipo cuenta como lista vacia.
+    // Se quita '' porque es el default de los backlinks ausentes: una
+    // lista con '' calzaria con todo documento que no tenga el campo.
+    function comoLista(valor) {
+      return (valor is list ? valor : (valor is map ? valor.values() : []))
+        .removeAll(['']);
+    }
+
     // data.get(campo, default) en vez de data.campo: acceder a un campo
     // ausente es un error de evaluacion, y un error deniega la peticion
     // entera aunque otra rama del OR si autorizara. Con default el que
     // le falte el backlink simplemente no calza con nada (falla cerrado).
     function idAlumnosDelApoderado() {
-      return get(/databases/$(database)/documents/apoderado/$(request.auth.uid))
-        .data.get('id_alumnos', []);
+      return comoLista(get(/databases/$(database)/documents/apoderado/$(request.auth.uid))
+        .data.get('id_alumnos', []));
     }
 
     function furgonDelConductor() {
@@ -67,12 +78,18 @@ service cloud.firestore {
     function alumnosDelFurgon(furgonId) {
       return furgonId != '' &&
         exists(/databases/$(database)/documents/furgon/$(furgonId))
-          ? get(/databases/$(database)/documents/furgon/$(furgonId)).data.get('alumnos', [])
+          ? comoLista(get(/databases/$(database)/documents/furgon/$(furgonId)).data.get('alumnos', []))
           : [];
     }
 
     function alumnosDelFurgonDelConductor() {
       return alumnosDelFurgon(furgonDelConductor());
+    }
+
+    // El != '' importa: un conductor sin furgon y un documento sin backlink
+    // valen '' los dos, y sin esa guarda calzarian entre si.
+    function esConductorDelFurgon(furgonId) {
+      return esConductor() && furgonId != '' && furgonId == furgonDelConductor();
     }
 
     // El apoderado esta autorizado sobre un furgon si al menos uno de
@@ -142,8 +159,8 @@ service cloud.firestore {
 
     match /furgon/{furgonId} {
       allow read: if esApoderadoDelFurgon(furgonId) ||
-        (esConductor() && furgonDelConductor() == furgonId);
-      allow update: if esConductor() && furgonDelConductor() == furgonId &&
+        esConductorDelFurgon(furgonId);
+      allow update: if esConductorDelFurgon(furgonId) &&
         soloCambia(['fur_coordenadas']);
     }
 
@@ -152,10 +169,9 @@ service cloud.firestore {
     // hace expresable ese "del mismo furgon".
     match /auxiliar/{auxiliarId} {
       allow read: if
-        (esConductor() && resource.data.get('id_furgon', '') == furgonDelConductor()) ||
+        esConductorDelFurgon(resource.data.get('id_furgon', '')) ||
         esApoderadoDelFurgon(resource.data.get('id_furgon', ''));
-      allow update: if esConductor() &&
-        resource.data.get('id_furgon', '') == furgonDelConductor() &&
+      allow update: if esConductorDelFurgon(resource.data.get('id_furgon', '')) &&
         soloCambia(['aux_estado']);
     }
 
@@ -171,8 +187,7 @@ service cloud.firestore {
       allow read: if esPersonaPropia(personaId) ||
         (esApoderado() &&
           resource.data.get('id_alumno', '') in idAlumnosDelApoderado()) ||
-        (esConductor() &&
-          resource.data.get('id_furgon', '') == furgonDelConductor()) ||
+        esConductorDelFurgon(resource.data.get('id_furgon', '')) ||
         (resource.data.get('p_tipo', '') in ['conductor', 'auxiliar'] &&
           esApoderadoDelFurgon(resource.data.get('id_furgon', '')));
 
