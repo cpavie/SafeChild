@@ -42,14 +42,16 @@
           </div>
           <div class="sc-row-body">
             <div class="sc-row-title">{{ nombre }}</div>
-            <div class="sc-row-sub">A bordo</div>
+            <div class="sc-row-sub">
+              {{ guardando.has(ids_alumnos[i]) ? 'Guardando…' : 'A bordo' }}
+            </div>
           </div>
           <!-- Dos acciones, no una: "Bajar" marca la entrega y "No
                subio" saca de la ruta a quien nunca abordo. Sin la
                segunda, la unica forma de cerrar la ruta era declarar
                entregado a un niño que no viajo, y su apoderado recibia
                "llego a su destino". -->
-          <div class="fila-acciones">
+          <div class="fila-acciones" *ngIf="!guardando.has(ids_alumnos[i])">
             <div class="bajar-btn" (click)="finalizarRutaAlum(ids_alumnos[i])">Bajar</div>
             <div class="no-abordo-btn" (click)="marcarNoAbordo(ids_alumnos[i])">No subió</div>
           </div>
@@ -69,7 +71,7 @@
         <ion-icon slot="start" name="stop-circle-outline"></ion-icon>
         Finalizar ruta
       </ion-button>
-      <p class="finalizar-hint" *ngIf="!puedeFinalizar">
+      <p class="finalizar-hint" *ngIf="ids_alumnos.length">
         Baje a todos los alumnos para finalizar la ruta
       </p>
       </div>

@@ -1,4 +1,4 @@
-import { Component, OnDestroy } from "@angular/core";
+import { Component, NgZone, OnDestroy } from "@angular/core";
 import * as Leaflet from "leaflet";
 import { Geolocation, Geoposition } from "@awesome-cordova-plugins/geolocation/ngx";
 import { DatosService } from "src/app/servicios/datos.service";
@@ -15,6 +15,11 @@ import { auditTime, filter } from "rxjs/operators";
 import { AyudaPage } from "src/app/ayuda/ayuda.page";
 import { ALU_ESTADO } from "src/app/models/safechild.models";
 
+// Sin conexion Firestore no rechaza la escritura: la deja en cola y la
+// promesa queda pendiente. Pasado este plazo se le explica al conductor
+// por que el alumno sigue en la lista.
+export const AVISO_GUARDADO_LENTO_MS = 8000;
+
 @Component({
   selector: "app-rastreo-conductor",
   templateUrl: "./rastreo-conductor.page.html",
@@ -30,6 +35,9 @@ export class RastreoConductorPage implements OnDestroy {
   nombres_alumnos: Array<any> = [];
   sub: Subscription;
   layerGroup: any;
+  // Alumnos cuyo cambio de estado todavia no confirma Firestore.
+  guardando = new Set<string>();
+  cerrandoRuta = false;
   private popstateHandler = () => {
     // alert() bloqueaba el hilo de JS (y con el, cualquier herramienta
     // que dependa de ejecutar script en la pagina) hasta que el
@@ -52,7 +60,10 @@ export class RastreoConductorPage implements OnDestroy {
     public toastController: ToastController,
     public AFA: AngularFireAuth,
     public alertController: AlertController,
-    private modalController: ModalController
+    private modalController: ModalController,
+    // Las respuestas de Firestore pueden llegar fuera de la zona de
+    // Angular (ver getInfo() en inicio-conductor).
+    private zone: NgZone
   ) {}
 
   /*
@@ -196,6 +207,9 @@ export class RastreoConductorPage implements OnDestroy {
     setTimeout(() => this.map && this.map.invalidateSize(), 0);
   }
 
+  // Los handler de los alert llevan llaves para no devolver la promesa:
+  // Ionic la esperaria antes de cerrar el dialogo, y sin conexion
+  // quedaria abierto indefinidamente.
   async finalizarRutaAlum(bind) {
     const alert = await this.alertController.create({
       header: "¿Llego a su destino el alumno seleccionado?",
@@ -207,7 +221,9 @@ export class RastreoConductorPage implements OnDestroy {
         },
         {
           text: "Confirmar",
-          handler: (b) => this.sacarDeRuta(bind, ALU_ESTADO.FUERA),
+          handler: (b) => {
+            this.sacarDeRuta(bind, ALU_ESTADO.FUERA);
+          },
         },
       ],
     });
@@ -238,7 +254,9 @@ export class RastreoConductorPage implements OnDestroy {
         },
         {
           text: "Confirmar",
-          handler: (b) => this.sacarDeRuta(bind, ALU_ESTADO.NO_ABORDO),
+          handler: (b) => {
+            this.sacarDeRuta(bind, ALU_ESTADO.NO_ABORDO);
+          },
         },
       ],
     });
@@ -248,32 +266,74 @@ export class RastreoConductorPage implements OnDestroy {
   // Camino comun de "Bajar" y "No subio": lo unico que cambia entre los
   // dos es el alu_estado que queda escrito, que es justamente lo que
   // lee la app del apoderado para decidir que mensaje mostrar.
-  private sacarDeRuta(bind: string, estado: number) {
-    this.db.collection("alumno").doc(bind).update({
-      alu_estado: estado,
-    });
-    // nombres_alumnos se recorta junto con ids_alumnos, en el mismo
-    // indice: estan pareados por posicion (ver el *ngFor en el
-    // template), asi que recortar solo uno desalinea los nombres
-    // mostrados con el resto de alumnos.
+  //
+  // El alumno sale de la lista solo cuando Firestore confirma el
+  // cambio: si se quitara antes y el guardado fallara, el apoderado no
+  // recibiria el aviso y el conductor no tendria como reintentar.
+  private async sacarDeRuta(bind: string, estado: number) {
+    if (this.guardando.has(bind)) {
+      return;
+    }
+    this.guardando.add(bind);
+    try {
+      await this.esperarGuardado(
+        this.db.collection("alumno").doc(bind).update({ alu_estado: estado })
+      );
+      this.zone.run(() => {
+        this.guardando.delete(bind);
+        this.quitarDeLaLista(bind);
+      });
+    } catch {
+      const index = this.ids_alumnos.indexOf(bind);
+      const nombre = index > -1 ? this.nombres_alumnos[index] : "El alumno";
+      this.zone.run(() => this.guardando.delete(bind));
+      this.avisarGuardado(
+        `No se pudo guardar el cambio. ${nombre} sigue en la lista y su apoderado no fue avisado. Intente de nuevo.`,
+        "danger"
+      );
+      return;
+    }
+    if (!this.ids_alumnos.length) {
+      await this.terminarRuta();
+    }
+  }
+
+  // nombres_alumnos se recorta junto con ids_alumnos, en el mismo
+  // indice: estan pareados por posicion (ver el *ngFor en el template),
+  // asi que recortar solo uno desalinea los nombres mostrados con el
+  // resto de alumnos.
+  private quitarDeLaLista(bind: string) {
     const index = this.ids_alumnos.indexOf(bind);
     if (index > -1) {
-      this.ids_alumnos = [
-        ...this.ids_alumnos.slice(0, index),
-        ...this.ids_alumnos.slice(index + 1),
-      ];
-      this.nombres_alumnos = [
-        ...this.nombres_alumnos.slice(0, index),
-        ...this.nombres_alumnos.slice(index + 1),
-      ];
+      this.ids_alumnos = this.ids_alumnos.filter((_, i) => i !== index);
+      this.nombres_alumnos = this.nombres_alumnos.filter((_, i) => i !== index);
     }
-    if (!this.ids_alumnos?.length) {
-      this.dataService.ids_alumnos.length = 0;
-      this.dataService.nombres_alumnos.length = 0;
-      this.toast();
-    } else {
-      this.reload("tabs-conductor/rastreo-conductor");
+  }
+
+  private async esperarGuardado(guardado: Promise<void>) {
+    const aviso = setTimeout(
+      () =>
+        this.avisarGuardado(
+          "El cambio todavía no se guarda. Se enviará cuando vuelva la conexión: no cierre la aplicación.",
+          "warning"
+        ),
+      AVISO_GUARDADO_LENTO_MS
+    );
+    try {
+      await guardado;
+    } finally {
+      clearTimeout(aviso);
     }
+  }
+
+  private async avisarGuardado(message: string, color: "danger" | "warning") {
+    const toast = await this.toastController.create({
+      message,
+      duration: 5000,
+      position: "top",
+      color,
+    });
+    toast.present();
   }
 
   // El mapa sigue al furgon, pero el conductor puede haberlo arrastrado
@@ -285,34 +345,34 @@ export class RastreoConductorPage implements OnDestroy {
     }
   }
 
-  async reload(url: string): Promise<boolean> {
-    await this.router.navigateByUrl(url, { skipLocationChange: true });
-    return this.router.navigateByUrl(url);
-  }
-
   // Se llega aca cuando ya se bajo al ultimo alumno: la ruta termina
-  // sola, sin que el conductor tenga que pulsar "Finalizar ruta".
-  async toast() {
+  // sola, sin que el conductor tenga que pulsar "Finalizar ruta". Los
+  // alumnos ya quedaron fuera de ruta al sacarlos uno por uno, sea como
+  // entregados o como "no abordo".
+  private async terminarRuta() {
+    if (!(await this.liberarRuta())) {
+      return;
+    }
     const toast = await this.toastController.create({
       header: "Ha finalizado la ruta con exito, felicitaciones!",
       duration: 4000,
       position: "middle",
     });
-    toast.present();
-    // Los alumnos ya quedaron fuera de ruta al sacarlos uno por uno,
-    // sea como entregados o como "no abordo".
-    await this.liberarRuta();
     toast.onWillDismiss().then(() => this.volverAlInicio());
+    toast.present();
   }
 
   // La ruta no se puede cerrar con alumnos arriba (ver el comentario de
   // liberarRuta). El boton ya viene deshabilitado en ese caso; esto es
   // la segunda barrera, por si se lo alcanza por otro camino.
   get puedeFinalizar(): boolean {
-    return this.ids_alumnos.length === 0;
+    return this.ids_alumnos.length === 0 && !this.cerrandoRuta;
   }
 
   async finalizarRuta() {
+    if (this.cerrandoRuta) {
+      return;
+    }
     if (!this.puedeFinalizar) {
       const toast = await this.toastController.create({
         message:
@@ -335,9 +395,8 @@ export class RastreoConductorPage implements OnDestroy {
         },
         {
           text: "Confirmar",
-          handler: async (b) => {
-            await this.liberarRuta();
-            this.volverAlInicio();
+          handler: (b) => {
+            this.liberarRuta().then((ok) => ok && this.volverAlInicio());
           },
         },
       ],
@@ -360,17 +419,38 @@ export class RastreoConductorPage implements OnDestroy {
    * batch en vez de updates independientes: si la app se cierra a mitad
    * de camino, o quedan ambos aplicados o ninguno, nunca un estado a
    * medias (conductor libre pero auxiliar todavia "en ruta").
+   *
+   * Devuelve si quedo guardado. Si falla, el conductor se queda en esta
+   * pantalla con "Finalizar ruta" habilitado para reintentar: salir igual
+   * dejaria al auxiliar marcado como en ruta. cerrandoRuta sigue en true
+   * tras un cierre correcto, hasta volverAlInicio(), para no cerrar dos
+   * veces la misma ruta.
    */
-  private async liberarRuta() {
-    const batch = this.db.firestore.batch();
-    batch.update(
-      this.db.collection("auxiliar").doc(this.dataService.getIdAuxiliar()).ref,
-      { aux_estado: 0 }
-    );
-    batch.update(this.db.collection("conductor").doc(this.uid).ref, {
-      con_estado: 0,
-    });
-    await batch.commit().catch(() => this.avisarErrorTracking());
+  private async liberarRuta(): Promise<boolean> {
+    if (this.cerrandoRuta) {
+      return false;
+    }
+    this.cerrandoRuta = true;
+    try {
+      const batch = this.db.firestore.batch();
+      batch.update(
+        this.db.collection("auxiliar").doc(this.dataService.getIdAuxiliar())
+          .ref,
+        { aux_estado: 0 }
+      );
+      batch.update(this.db.collection("conductor").doc(this.uid).ref, {
+        con_estado: 0,
+      });
+      await this.esperarGuardado(batch.commit());
+      return true;
+    } catch {
+      this.zone.run(() => (this.cerrandoRuta = false));
+      this.avisarGuardado(
+        'No se pudo cerrar la ruta. Pulse "Finalizar ruta" para intentar de nuevo.',
+        "danger"
+      );
+      return false;
+    }
   }
 
   /*
@@ -387,11 +467,14 @@ export class RastreoConductorPage implements OnDestroy {
    */
   private volverAlInicio() {
     this.detenerSeguimiento();
+    this.cerrandoRuta = false;
     this.dataService.ids_alumnos = [];
     this.dataService.nombres_alumnos = [];
     this.ids_alumnos = [];
     this.nombres_alumnos = [];
-    this.router.navigate(["/tabs-conductor/inicio-conductor"]);
+    this.zone.run(() =>
+      this.router.navigate(["/tabs-conductor/inicio-conductor"])
+    );
   }
 
   private detenerSeguimiento() {
