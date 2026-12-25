@@ -15,5 +15,15 @@ Claudio Pavié - [@cpavie](https://github.com/cpavie)
 * [Leaflet](https://leafletjs.com/)
 * [API OpenStreetMap](https://wiki.openstreetmap.org/wiki/Develop)
 
+## Compilar para Android 📱
 
+Requiere Node 20 o superior, JDK 21 y el SDK de Android (plataforma 35).
 
+```bash
+npm ci
+npm run build -- --configuration production
+npx cap sync android
+cd android && ./gradlew assembleDebug
+```
+
+El APK queda en `android/app/build/outputs/apk/debug/app-debug.apk`. Usa la base de datos de producción (ver `src/environments`).

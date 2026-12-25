@@ -11,9 +11,8 @@ import { ThemeService } from './servicios/theme.service';
 export class AppComponent {
   constructor(
     private platform: Platform,
-    // Se inyecta (sin usarse aca) solo para que se instancie temprano
-    // y aplique el tema guardado antes de que se pinte la primera
-    // pantalla.
+    // Se inyecta aca para que se instancie temprano y aplique el tema
+    // guardado antes de que se pinte la primera pantalla.
     private themeService: ThemeService
   ) {
     this.initializeApp();
@@ -51,9 +50,24 @@ export class AppComponent {
       Promise.all([
         import('@capacitor/status-bar'),
         import('@capacitor/splash-screen'),
-      ]).then(([{ StatusBar, Style }, { SplashScreen }]) => {
-        StatusBar.setStyle({ style: Style.Default });
+        import('@capacitor/app'),
+      ]).then(([{ StatusBar, Style }, { SplashScreen }, { App }]) => {
+        // Style.Default sigue el tema del telefono, pero la app deja
+        // elegir otro: con la app oscura y el telefono claro, los iconos
+        // quedaban negros sobre fondo oscuro.
+        this.themeService.oscuro$.subscribe((oscuro) =>
+          StatusBar.setStyle({ style: oscuro ? Style.Dark : Style.Light })
+        );
         SplashScreen.hide();
+
+        // Desde Capacitor 3 el boton Atras vive en @capacitor/app. Ionic
+        // cierra antes (prioridad 100) el modal o dialogo abierto. Sin
+        // nada que cerrar se minimiza, porque el comportamiento por
+        // defecto de Ionic (prioridad 0) volveria a la pantalla de login
+        // con la sesion iniciada.
+        this.platform.backButton.subscribeWithPriority(1, () =>
+          App.minimizeApp()
+        );
       });
     });
   }
