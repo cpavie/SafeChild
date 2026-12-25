@@ -41,6 +41,8 @@ const DATOS = {
   conductor: {
     condA: { id_persona: "pCondA", id_furgon: "F1", id_licencia: "lic1", con_estado: 0, con_telefono: 3 },
     condB: { id_persona: "pCondB", id_furgon: "F2", id_licencia: "lic2", con_estado: 0, con_telefono: 4 },
+    // Todavia sin furgon asignado.
+    condSin: { id_persona: "pCondSin", id_licencia: "lic3", con_estado: 0, con_telefono: 5 },
   },
   alumno: {
     al1: { id_persona: "pAl1", id_furgon: "F1", alu_estado: 0, alu_comentario: "" },
@@ -50,6 +52,7 @@ const DATOS = {
   auxiliar: {
     aux1: { id_persona: "pAux1", aux_estado: 0, id_furgon: "F1" },
     aux2: { id_persona: "pAux2", aux_estado: 0, id_furgon: "F2" },
+    auxSin: { id_persona: "pAuxSin", aux_estado: 0 },
   },
   licencia: {
     lic1: { lic_foto: "a.jpg", id_furgon: "F1" },
@@ -60,6 +63,7 @@ const DATOS = {
     pApoB: { p_nombres: "Apo", p_apellidos: "B", p_direccion: "x", p_comuna: "y", p_tipo: "apoderado" },
     pCondA: { p_nombres: "Cond", p_apellidos: "A", p_direccion: "x", p_comuna: "y", p_tipo: "conductor", id_furgon: "F1" },
     pCondB: { p_nombres: "Cond", p_apellidos: "B", p_direccion: "x", p_comuna: "y", p_tipo: "conductor", id_furgon: "F2" },
+    pCondSin: { p_nombres: "Cond", p_apellidos: "Sin", p_direccion: "x", p_comuna: "y", p_tipo: "conductor" },
     pAl1: { p_nombres: "Alu", p_apellidos: "Uno", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F1", id_alumno: "al1" },
     pAl2: { p_nombres: "Alu", p_apellidos: "Dos", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F1", id_alumno: "al2" },
     pAl3: { p_nombres: "Alu", p_apellidos: "Tres", p_direccion: "x", p_comuna: "y", p_tipo: "alumno", id_furgon: "F2", id_alumno: "al3" },
@@ -258,6 +262,20 @@ async function escenario(forma) {
   );
   await prueba("conductor NO edita la direccion de un alumno", () =>
     assertFails(escribir(como("condA"), "persona", "pAl1", { p_direccion: "n" }))
+  );
+  // Ni pApoA ni un auxiliar sin sembrar tienen id_furgon: la ausencia en
+  // ambos lados no debe contar como coincidencia.
+  await prueba("conductor sin furgon lee su propia persona", () =>
+    assertSucceeds(leer(como("condSin"), "persona", "pCondSin"))
+  );
+  await prueba("conductor sin furgon NO lee la persona de un apoderado", () =>
+    assertFails(leer(como("condSin"), "persona", "pApoA"))
+  );
+  await prueba("conductor sin furgon NO lee un auxiliar sin furgon", () =>
+    assertFails(leer(como("condSin"), "auxiliar", "auxSin"))
+  );
+  await prueba("conductor sin furgon NO edita un auxiliar sin furgon", () =>
+    assertFails(escribir(como("condSin"), "auxiliar", "auxSin", { aux_estado: 1 }))
   );
   await prueba("nadie crea documentos desde el cliente", () =>
     assertFails(setDoc(doc(como("condA"), "alumno", "nuevo"), { id_persona: "x" }))

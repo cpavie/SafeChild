@@ -86,6 +86,12 @@ service cloud.firestore {
       return alumnosDelFurgon(furgonDelConductor());
     }
 
+    // El != '' importa: un conductor sin furgon y un documento sin backlink
+    // valen '' los dos, y sin esa guarda calzarian entre si.
+    function esConductorDelFurgon(furgonId) {
+      return esConductor() && furgonId != '' && furgonId == furgonDelConductor();
+    }
+
     // El apoderado esta autorizado sobre un furgon si al menos uno de
     // sus alumnos esta en la lista de ese furgon. hasAny() compara los
     // dos arrays sin iterar, que es lo unico parecido a un loop que las
@@ -153,8 +159,8 @@ service cloud.firestore {
 
     match /furgon/{furgonId} {
       allow read: if esApoderadoDelFurgon(furgonId) ||
-        (esConductor() && furgonDelConductor() == furgonId);
-      allow update: if esConductor() && furgonDelConductor() == furgonId &&
+        esConductorDelFurgon(furgonId);
+      allow update: if esConductorDelFurgon(furgonId) &&
         soloCambia(['fur_coordenadas']);
     }
 
@@ -163,10 +169,9 @@ service cloud.firestore {
     // hace expresable ese "del mismo furgon".
     match /auxiliar/{auxiliarId} {
       allow read: if
-        (esConductor() && resource.data.get('id_furgon', '') == furgonDelConductor()) ||
+        esConductorDelFurgon(resource.data.get('id_furgon', '')) ||
         esApoderadoDelFurgon(resource.data.get('id_furgon', ''));
-      allow update: if esConductor() &&
-        resource.data.get('id_furgon', '') == furgonDelConductor() &&
+      allow update: if esConductorDelFurgon(resource.data.get('id_furgon', '')) &&
         soloCambia(['aux_estado']);
     }
 
@@ -182,8 +187,7 @@ service cloud.firestore {
       allow read: if esPersonaPropia(personaId) ||
         (esApoderado() &&
           resource.data.get('id_alumno', '') in idAlumnosDelApoderado()) ||
-        (esConductor() &&
-          resource.data.get('id_furgon', '') == furgonDelConductor()) ||
+        esConductorDelFurgon(resource.data.get('id_furgon', '')) ||
         (resource.data.get('p_tipo', '') in ['conductor', 'auxiliar'] &&
           esApoderadoDelFurgon(resource.data.get('id_furgon', '')));
 
