@@ -7,6 +7,7 @@ import { Router } from "@angular/router";
 import {
   AlertController,
   ModalController,
+  Platform,
   ToastController,
 } from "@ionic/angular";
 import { AngularFireAuth } from "@angular/fire/compat/auth";
@@ -30,10 +31,16 @@ export class RastreoConductorPage implements OnDestroy {
   nombres_alumnos: Array<any> = [];
   sub: Subscription;
   layerGroup: any;
+  private subAtras: Subscription;
   private popstateHandler = () => {
-    // alert() bloqueaba el hilo de JS (y con el, cualquier herramienta
-    // que dependa de ejecutar script en la pagina) hasta que el
-    // usuario lo cerraba. El toast informa sin bloquear.
+    this.avisarRutaEnCurso();
+    history.pushState(null, null, window.location.pathname);
+  };
+
+  // alert() bloqueaba el hilo de JS (y con el, cualquier herramienta
+  // que dependa de ejecutar script en la pagina) hasta que el usuario lo
+  // cerraba. El toast informa sin bloquear.
+  private avisarRutaEnCurso() {
     this.toastController
       .create({
         message: "Para salir, primero finalice la ruta",
@@ -41,8 +48,7 @@ export class RastreoConductorPage implements OnDestroy {
         color: "warning",
       })
       .then((toast) => toast.present());
-    history.pushState(null, null, window.location.pathname);
-  };
+  }
 
   constructor(
     private geolocation: Geolocation,
@@ -52,7 +58,8 @@ export class RastreoConductorPage implements OnDestroy {
     public toastController: ToastController,
     public AFA: AngularFireAuth,
     public alertController: AlertController,
-    private modalController: ModalController
+    private modalController: ModalController,
+    private platform: Platform
   ) {}
 
   /*
@@ -77,6 +84,17 @@ export class RastreoConductorPage implements OnDestroy {
   private iniciarSeguimiento() {
     this.seguimientoActivo = true;
     window.addEventListener("popstate", this.popstateHandler, false);
+    // El boton Atras de Android no genera popstate. Prioridad 10: por
+    // encima de minimizar la app (app.component) y por debajo de cerrar
+    // un modal o dialogo (100, de Ionic).
+    this.subAtras = this.platform.backButton.subscribeWithPriority(10, () =>
+      this.avisarRutaEnCurso()
+    );
+    // Antes de pedir el GPS y no en su respuesta: si el conductor negaba
+    // el permiso, la pantalla mostraba "0 alumnos a bordo" y dejaba
+    // finalizar la ruta con alumnos todavia arriba.
+    this.nombres_alumnos = this.dataService.getNombresAlumnos();
+    this.ids_alumnos = this.dataService.getIdsAlumnos();
     // El id del documento conductor/{uid} ES el uid de Firebase Auth
     // (ver firestore.rules), no un campo id_conductor dentro del doc
     // (ese campo no existe). Se guarda aparte para los updates propios
@@ -86,8 +104,19 @@ export class RastreoConductorPage implements OnDestroy {
         this.uid = user.uid;
       }
     });
-    this.geolocation.getCurrentPosition().then(
+    this.ubicar();
+  }
+
+  private ubicar() {
+    // Con timeout: sin el, un telefono que no logra fijar posicion deja
+    // la promesa pendiente para siempre y nunca se avisa.
+    this.geolocation.getCurrentPosition({ timeout: 20000 }).then(
       (resp) => {
+        // La ruta pudo terminar mientras se esperaba la posicion, o haber
+        // empezado otra que ya creo su mapa.
+        if (!this.seguimientoActivo || this.map) {
+          return;
+        }
         this.lat = resp.coords.latitude;
         this.lon = resp.coords.longitude;
         this.db
@@ -98,8 +127,6 @@ export class RastreoConductorPage implements OnDestroy {
           })
           .catch(() => this.avisarErrorTracking());
         this.leafletMap();
-        this.nombres_alumnos = this.dataService.getNombresAlumnos();
-        this.ids_alumnos = this.dataService.getIdsAlumnos();
 
         // watchPosition emite cuando el GPS reporta una posicion nueva
         // (evento), no cada X segundos aunque el furgon este detenido.
@@ -139,10 +166,33 @@ export class RastreoConductorPage implements OnDestroy {
             );
           });
       },
-      (err) => {
-        console.log(err);
-      }
+      () => this.avisarSinUbicacion()
     );
+  }
+
+  private toastSinUbicacion: HTMLIonToastElement;
+
+  // Sin permiso (o con ubicacion solo "aproximada" en Android 12+, que el
+  // plugin trata como negada) no se transmite nada: el conductor tiene
+  // que saberlo, y poder reintentar tras activarlo en los ajustes.
+  private async avisarSinUbicacion() {
+    if (!this.seguimientoActivo) {
+      return;
+    }
+    const toast = await this.toastController.create({
+      header: "No se está transmitiendo la ubicación",
+      message:
+        "Active el GPS y permita la ubicación precisa para esta aplicación.",
+      position: "top",
+      color: "danger",
+      buttons: [{ text: "Reintentar", handler: () => this.ubicar() }],
+    });
+    // La ruta pudo terminar mientras se creaba el aviso.
+    if (!this.seguimientoActivo) {
+      return;
+    }
+    this.toastSinUbicacion = toast;
+    toast.present();
   }
 
   private mostrandoErrorTracking = false;
@@ -396,6 +446,14 @@ export class RastreoConductorPage implements OnDestroy {
 
   private detenerSeguimiento() {
     this.seguimientoActivo = false;
+    if (this.subAtras) {
+      this.subAtras.unsubscribe();
+      this.subAtras = undefined;
+    }
+    if (this.toastSinUbicacion) {
+      this.toastSinUbicacion.dismiss();
+      this.toastSinUbicacion = undefined;
+    }
     if (this.sub) {
       this.sub.unsubscribe();
       this.sub = undefined;

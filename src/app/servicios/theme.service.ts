@@ -11,6 +11,9 @@ const STORAGE_KEY = 'safechild-theme';
 export class ThemeService {
   private systemQuery = window.matchMedia('(prefers-color-scheme: dark)');
   private mode$ = new BehaviorSubject<ThemeMode>(this.readStoredMode());
+  // Tema ya resuelto: a diferencia de getMode(), tambien avisa cuando el
+  // modo es 'system' y lo que cambia es el tema del telefono.
+  readonly oscuro$ = new BehaviorSubject<boolean>(this.isDark());
 
   constructor() {
     this.systemQuery.addEventListener('change', () => {
@@ -46,6 +49,8 @@ export class ThemeService {
   }
 
   private applyTheme() {
-    document.body.classList.toggle('dark-theme', this.isDark());
+    const oscuro = this.isDark();
+    document.body.classList.toggle('dark-theme', oscuro);
+    this.oscuro$.next(oscuro);
   }
 }
