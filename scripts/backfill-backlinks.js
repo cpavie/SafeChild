@@ -181,9 +181,13 @@ async function aplicar() {
 
     const actuales = snap.data();
     const diff = {};
+    const previos = {};
     for (const [k, v] of Object.entries(campos)) {
       if (actuales[k] !== v) {
         diff[k] = v;
+        if (actuales[k] !== undefined) {
+          previos[k] = actuales[k];
+        }
       }
     }
     if (Object.keys(diff).length === 0) {
@@ -192,7 +196,10 @@ async function aplicar() {
     }
 
     porEscribir++;
-    console.log(`  ${coleccion}/${id} <- ${JSON.stringify(diff)}`);
+    // Lo que se sobrescribe se muestra aparte: es lo unico que habria que
+    // restaurar a mano para volver atras (un campo nuevo no molesta).
+    const reemplaza = Object.keys(previos).length ? `  (antes: ${JSON.stringify(previos)})` : "";
+    console.log(`  ${coleccion}/${id} <- ${JSON.stringify(diff)}${reemplaza}`);
     if (APPLY) {
       batch.update(ref, diff);
       enLote++;
